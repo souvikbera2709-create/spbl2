@@ -1,13 +1,13 @@
 # Independent Makers Marketplace
 
-Spring Boot backend API for the **Independent Makers Marketplace** (Lab 02 foundation).  
-It provides a persisted seller directory (`SellerProfile`) and product catalog (`Product`) with DTO-based REST APIs, search by category/tag, owner lookups, and a clean architecture designed to evolve smoothly into Lab 3 and the full Final Project Brief.
+Spring Boot backend API for the **Independent Makers Marketplace** (extended for **Lab 03** on branch `lab-03`).  
+Builds on the Lab 02 `SellerProfile` and `Product` modules by adding Jakarta Bean Validation, database-backed pagination, custom domain exceptions, and centralized error handling.
 
 ## Tech Stack
 
 - **Java 21 target** (verified running on JDK 26.0.1 via Maven `--release 21`)
-- **Spring Boot 4.2.1** (`spring-boot-starter-webmvc`, `spring-boot-starter-data-jpa`, `spring-boot-h2console`)
-- **Database:** File-backed **H2** by default so data survives restarts with zero external setup; **PostgreSQL** profile pre-configured for Lab 3 / production
+- **Spring Boot 4.2.1** (`spring-boot-starter-webmvc`, `spring-boot-starter-data-jpa`, `spring-boot-starter-validation`, `spring-boot-h2console`)
+- **Database:** File-backed **H2** by default so data survives restarts; **PostgreSQL** profile pre-configured (`application-postgres.properties`)
 - **Build tool:** Maven Wrapper (`./mvnw` / `mvnw.cmd`)
 - **Base package:** `edu.sst.independentmakersmarketplace`
 - **Entry point:** `edu.sst.independentmakersmarketplace.IndependentMakersMarketplaceApplication`
@@ -25,190 +25,131 @@ src/main/java/edu/sst/independentmakersmarketplace/
 │   ├── SellerProfileReplaceRequest.java
 │   ├── SellerProfilePatchRequest.java
 │   ├── SellerProfileResponse.java
+│   ├── SellerProfilePageResponse.java
 │   ├── ProductCreateRequest.java
 │   ├── ProductReplaceRequest.java
 │   ├── ProductPatchRequest.java
-│   └── ProductResponse.java
+│   ├── ProductResponse.java
+│   ├── ProductPageResponse.java
+│   └── ErrorResponse.java
 ├── entity/
 │   ├── SellerProfile.java
 │   └── Product.java
+├── exception/
+│   ├── SellerProfileNotFoundException.java
+│   ├── ProductNotFoundException.java
+│   ├── DuplicateSellerProfileEmailException.java
+│   ├── InvalidRequestException.java
+│   └── GlobalExceptionHandler.java
 ├── repository/
 │   ├── SellerProfileRepository.java
 │   └── ProductRepository.java
-└── service/
-    ├── SellerProfileService.java
-    ├── ProductService.java
-    └── ServiceValidation.java         # Shared input validation & normalization helpers
+├── service/
+│   ├── SellerProfileService.java
+│   ├── ProductService.java
+│   └── ServiceValidation.java
+└── validation/
+    ├── TrimmedSize.java
+    ├── TrimmedSizeValidator.java
+    ├── ValidSellerProfilePatch.java
+    ├── SellerProfilePatchValidator.java
+    ├── ValidProductPatch.java
+    └── ProductPatchValidator.java
 ```
 
-## Setup and Database Instructions
+## Setup and Running
 
 ### Prerequisites
 
 - Java 21+ (tested with JDK 26.0.1)
-- No global Maven installation needed — use `./mvnw` (macOS/Linux) or `mvnw.cmd` (Windows)
-
-> On macOS, if `java` is not on your `PATH`, set `JAVA_HOME`:
-> ```bash
-> export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-26.jdk/Contents/Home
-> ```
-
-### Run with Default Relational Database (File-Backed H2)
+- No global Maven install needed — use `./mvnw` (macOS/Linux) or `mvnw.cmd` (Windows)
 
 ```bash
+# On macOS, if java is not on PATH:
+export JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-26.jdk/Contents/Home
+
+# Run the application (file-backed H2 at ./data/independent_makers_marketplace)
 ./mvnw spring-boot:run
-```
 
-- API base URL: `http://localhost:8080`
-- Database file: `./data/independent_makers_marketplace.mv.db` (ignored by git; persists across restarts)
-- H2 Web Console: `http://localhost:8080/h2-console`
-  - **JDBC URL:** `jdbc:h2:file:./data/independent_makers_marketplace`
-  - **Username:** `sa`
-  - **Password:** *(blank)*
-
-### Optional: Run with PostgreSQL Profile
-
-PostgreSQL driver and profile configuration are already included in `src/main/resources/application-postgres.properties`:
-
-```bash
-export DB_URL=jdbc:postgresql://localhost:5432/independent_makers_marketplace
-export DB_USERNAME=postgres
-export DB_PASSWORD=postgres
-./mvnw spring-boot:run -Dspring-boot.run.profiles=postgres
-```
-
-### Run Automated Tests
-
-```bash
+# Run automated tests (isolated in-memory H2)
 ./mvnw test
 ```
 
-Tests run against an isolated in-memory H2 database (`src/test/resources/application.properties`), leaving `./data/` untouched.
+## Lab 03 Validation Rules
 
-## API Endpoints
+- **`shopName` / `name`:** Required, nonblank; **2 to 100** characters after trimming.
+- **`email`:** Required, valid email format; at most **254** characters (stored trimmed & lowercased; unique in DB).
+- **`description`:** Required, nonblank; **5 to 1000** characters after trimming.
+- **`categories` / `tags`:** Array required; **0 to 10** tags, each nonblank and **1 to 40** characters after trimming.
+- **`ownerId`:** Required on listing create/replace; positive integer.
+- **Path & query params:** `id` and `ownerId` must be positive; `tag` is required on search routes (1 to 40 chars after trimming); `page` default `0` (min `0`); `size` default `10` (range `1` to `100`).
+- **`PATCH` rules (updated from Lab 02):**
+  - **Omitted fields** remain unchanged.
+  - **Explicit `null`** for any field (`shopName`, `email`, `description`, `categories`, `name`, `tags`, `ownerId`) is **rejected with HTTP `400`** and a field-level entry in `errors`.
+  - **`[]`** clears `categories` / `tags`.
+  - **`{}`** is a valid no-op (`200 OK`, stored record unchanged).
 
-### Seller Profiles (`/api/profiles`)
+## Endpoints & Pagination
 
-| Method | Path | Service Method | Success | Description |
-| --- | --- | --- | --- | --- |
-| `POST` | `/api/profiles` | `create` | `201 Created` | Create a new seller profile |
-| `GET` | `/api/profiles` | `findAll` | `200 OK` | List all seller profiles (`[]` when empty) |
-| `GET` | `/api/profiles/{id}` | `findById` | `200 OK` | Get a seller profile by ID |
-| `PUT` | `/api/profiles/{id}` | `replace` | `200 OK` | Replace the full editable state of a profile |
-| `PATCH` | `/api/profiles/{id}` | `patch` | `200 OK` | Partially update supplied fields of a profile |
-| `GET` | `/api/profiles/search?tag=...` | `searchByTag` | `200 OK` | Find profiles matching a complete category tag (case-insensitive, distinct) |
+All five collection routes return `SellerProfilePageResponse` or `ProductPageResponse`:
 
-### Product Listings (`/api/listings`)
-
-| Method | Path | Service Method | Success | Description |
-| --- | --- | --- | --- | --- |
-| `POST` | `/api/listings` | `create` | `201 Created` | Create a product listing for an existing seller |
-| `GET` | `/api/listings` | `findAll` | `200 OK` | List all product listings (`[]` when empty) |
-| `GET` | `/api/listings/{id}` | `findById` | `200 OK` | Get a product listing by ID |
-| `PUT` | `/api/listings/{id}` | `replace` | `200 OK` | Replace the full editable state of a listing |
-| `PATCH` | `/api/listings/{id}` | `patch` | `200 OK` | Partially update supplied fields of a listing |
-| `GET` | `/api/listings/search?tag=...` | `searchByTag` | `200 OK` | Find listings matching a complete tag (case-insensitive, distinct) |
-| `GET` | `/api/listings/by-owner/{ownerId}` | `findByOwnerId` | `200 OK` | List products owned by an existing seller (`404` if seller missing, `[]` if seller has no listings) |
-
-### Error Status Codes
-
-- `400 Bad Request` — Invalid input (missing body, blank required text, malformed email, blank tag entry, missing/blank `tag` query parameter, non-positive ID or `ownerId`, or values exceeding column lengths)
-- `404 Not Found` — Missing seller profile, product listing, or owner ID
-- `409 Conflict` — Duplicate contact email (checked case-insensitively on create, replace, and patch; updating a profile with its own email is allowed)
-
-No `@RestControllerAdvice` global error handler is included in Lab 02; services throw `ResponseStatusException` with descriptive messages exposed via `server.error.include-message=always`.
-
-## Walkthrough Examples (`curl`)
-
-### 1. Create Clay Studio
-
-```bash
-curl -i -X POST http://localhost:8080/api/profiles \
-  -H "Content-Type: application/json" \
-  -d '{
-    "shopName": "Clay Studio",
-    "email": "clay@example.test",
-    "description": "Makes ceramic kitchenware",
-    "categories": ["ceramics"]
-  }'
+```json
+{
+  "content": [],
+  "page": 0,
+  "size": 10,
+  "totalElements": 0,
+  "totalPages": 0,
+  "first": true,
+  "last": true
+}
 ```
 
-### 2. Create Glazed tea mug under Clay Studio (`ownerId: 1`)
+Results are paginated in the database via `Pageable`, sorted by generated `id` ascending, with accurate `DISTINCT` count queries for tag searches. Empty and out-of-range pages return `200 OK` with `content: []`, `first: true`, `last: true`, and accurate `totalElements`/`totalPages`.
 
-```bash
-curl -i -X POST http://localhost:8080/api/listings \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Glazed tea mug",
-    "description": "Handmade blue stoneware mug",
-    "tags": ["drinkware"],
-    "ownerId": 1
-  }'
-```
+| Method | Path | Method Name | Response DTO |
+| --- | --- | --- | --- |
+| `POST` | `/api/profiles` | `create` | `SellerProfileResponse` (`201`) |
+| `GET` | `/api/profiles?page=0&size=10` | `findAll` | `SellerProfilePageResponse` (`200`) |
+| `GET` | `/api/profiles/{id}` | `findById` | `SellerProfileResponse` (`200`) |
+| `PUT` | `/api/profiles/{id}` | `replace` | `SellerProfileResponse` (`200`) |
+| `PATCH` | `/api/profiles/{id}` | `patch` | `SellerProfileResponse` (`200`) |
+| `GET` | `/api/profiles/search?tag=ceramics&page=0&size=10` | `searchByTag` | `SellerProfilePageResponse` (`200`) |
+| `POST` | `/api/listings` | `create` | `ProductResponse` (`201`) |
+| `GET` | `/api/listings?page=0&size=10` | `findAll` | `ProductPageResponse` (`200`) |
+| `GET` | `/api/listings/{id}` | `findById` | `ProductResponse` (`200`) |
+| `PUT` | `/api/listings/{id}` | `replace` | `ProductResponse` (`200`) |
+| `PATCH` | `/api/listings/{id}` | `patch` | `ProductResponse` (`200`) |
+| `GET` | `/api/listings/search?tag=ceramics&page=0&size=10` | `searchByTag` | `ProductPageResponse` (`200`) |
+| `GET` | `/api/listings/by-owner/{ownerId}?page=0&size=10` | `findByOwnerId` | `ProductPageResponse` (`200`; `404` if owner missing) |
 
-### 3. Search by mixed-case tag and retrieve through owner
+## Centralized Error Handling
 
-```bash
-curl "http://localhost:8080/api/profiles/search?tag=CeRaMiCs"
-curl "http://localhost:8080/api/listings/search?tag=DrInKwArE"
-curl "http://localhost:8080/api/listings/by-owner/1"
-```
+`GlobalExceptionHandler` (`@RestControllerAdvice`) returns `ErrorResponse` JSON (`status`, `message`, `path`, `errors`):
 
-### 4. Replace (`PUT`) vs Partial Update (`PATCH`)
+| Handler Method | Exception(s) | HTTP Status |
+| --- | --- | --- |
+| `handleSellerProfileNotFound` | `SellerProfileNotFoundException` | `404` |
+| `handleProductNotFound` | `ProductNotFoundException` | `404` |
+| `handleDuplicateSellerProfileEmail` | `DuplicateSellerProfileEmailException` | `409` |
+| `handleInvalidRequest` | `InvalidRequestException` | `400` |
+| `handleBodyValidation` | `MethodArgumentNotValidException` | `400` |
+| `handleParameterValidation` | `ConstraintViolationException`, `HandlerMethodValidationException` | `400` |
+| `handleMalformedRequest` | Unreadable JSON, type mismatch, missing required param/path variable | `400` |
+| `handleMethodNotSupported` | `HttpRequestMethodNotSupportedException` | `405` |
+| `handleMediaTypeNotSupported` | `HttpMediaTypeNotSupportedException` | `415` |
+| `handleMediaTypeNotAcceptable` | `HttpMediaTypeNotAcceptableException` | `406` |
+| `handleNoResourceFound` | `NoResourceFoundException` | `404` |
+| `handleResponseStatus` | `ResponseStatusException` | Preserved status |
+| `catchAll` | `Exception` | `500` (`"Internal server error"`, `errors: {}`, cause logged server-side) |
 
-```bash
-# PUT replaces all editable fields while preserving the generated ID
-curl -X PUT http://localhost:8080/api/listings/1 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "Speckled tea mug",
-    "description": "Speckled matte stoneware mug",
-    "tags": ["drinkware", "stoneware"],
-    "ownerId": 1
-  }'
+## Postman Collection
 
-# PATCH updates only non-null fields; explicit null leaves the stored field unchanged
-curl -X PATCH http://localhost:8080/api/listings/1 \
-  -H "Content-Type: application/json" \
-  -d '{
-    "description": "Updated mug description",
-    "name": null
-  }'
-```
-
-A ready-to-import Postman collection is provided at [`postman/Independent-Makers-Marketplace-Lab02.postman_collection.json`](postman/Independent-Makers-Marketplace-Lab02.postman_collection.json).
-
-## DTO & Persistence Design Decisions
-
-- **Separate DTOs per operation:** Java `record` classes named `<Entity>CreateRequest`, `<Entity>ReplaceRequest`, `<Entity>PatchRequest`, and `<Entity>Response` keep request and response contracts explicit and prevent JPA entities from leaking out of the service layer.
-- **`PATCH` explicit `null` policy:** Both omitted fields and explicit `null` values in `PATCH` requests are treated as **leave unchanged** (no-op for that field). Non-null values are validated and applied. To clear `description`, send `""`; to clear `categories`/`tags`, send `[]`.
-- **Generated IDs preserved:** Request DTOs never accept an `id` field, and `PUT`/`PATCH` always mutate and save the persisted entity loaded by route ID.
-- **Email normalization & uniqueness:** Contact emails are trimmed and lowercased (`Locale.ROOT`) before persistence, checked case-insensitively with `findByEmailIgnoreCase`, and guarded by a database unique constraint (`uk_seller_profiles_email`). `DataIntegrityViolationException` is also translated to `409 Conflict` to handle concurrent writes safely.
-- **Tag normalization & JPQL search:** Tags/categories are trimmed and deduplicated case-insensitively before persistence, and sorted alphabetically (case-insensitive) in response DTOs for deterministic ordering. Custom JPQL queries (`findDistinctByTag`) use bound parameters (`:tag`), `LOWER(...) = LOWER(:tag)` for exact case-insensitive matching, and `DISTINCT` so each record appears once.
-- **Owner relationship:** `Product` holds a unidirectional `@ManyToOne(fetch = FetchType.LAZY, optional = false)` reference named `owner` (`owner_id` FK), enabling `ProductRepository.findByOwner_Id(Long ownerId)`. `ProductService.findByOwnerId` checks `sellerProfileRepository.existsById(ownerId)` before querying listings so unknown owners return `404`.
-- **`open-in-view=false`:** All DTO mapping happens inside `@Transactional` service methods so lazy `@ElementCollection` fields and the `owner` reference are cleanly resolved without open Hibernate sessions during view/JSON serialization.
-
-## Lab 3 & Final Project Extensibility
-
-Lab 02 intentionally excludes prices, inventory, carts, orders, authentication, pagination, and global exception handling as instructed by the Lab 02 brief. The codebase is structured so future labs plug in cleanly:
-
-- **Validation & global errors:** Replace or complement `ServiceValidation` with Jakarta Bean Validation annotations on DTOs and add a single `@RestControllerAdvice` class — controllers and repository contracts do not need structural rewrites.
-- **Pagination & filtering:** Add `Pageable` overloads in repositories/services alongside existing Lab 02 methods, and extend `Product` with `price`, `stockQuantity`, `status` (`DRAFT`, `PUBLISHED`, `ARCHIVED`), and `imageUrl`.
-- **Security & ownership:** Introduce Spring Security + JWT auth linking authenticated users to `SellerProfile` / shopper accounts and enforcing role/ownership checks in services.
-- **Cart, checkout & fulfilment:** Add `Cart`, `CartItem`, `Order`, `OrderItem`, and `Notification` modules alongside `SellerProfile` and `Product`, keeping existing routes and DTOs intact.
-- **Database switching:** PostgreSQL dependency and `application-postgres.properties` are already wired; add Flyway/Liquibase migrations, `Dockerfile`, and CI workflow when packaging the final project.
+Import [`postman/Independent-Makers-Marketplace-Lab03.postman_collection.json`](postman/Independent-Makers-Marketplace-Lab03.postman_collection.json) to test all Lab 03 endpoints, pagination, validation failures, `PATCH` rules, duplicate email (`409`), missing resources (`404`), malformed requests (`400`), `405`, and `415`. (The original Lab 02 collection is also preserved under `postman/`.)
 
 ## Verification Results
 
-1. **Automated integration tests (`./mvnw -o test`):**
-   - `SellerProfileApiIntegrationTest`: 3 passed, 0 failed, 0 errors
-   - `ProductApiIntegrationTest`: 3 passed, 0 failed, 0 errors
-   - Total: **6 tests run, 0 failures, 0 errors** (`BUILD SUCCESS`)
-   - Verified: CRUD, mixed-case exact tag search, empty results (`[]`), `PUT` full replacement preserving IDs, `PATCH` partial updates with explicit `null` leaving existing fields unchanged, `by-owner` for existing seller (with and without listings) and unknown owner (`404`), duplicate email (`409` case-insensitive), and invalid inputs (`400`).
-2. **Packaging (`./mvnw package -DskipTests`):**
-   - Built executable Spring Boot JAR at `target/independent-makers-marketplace-0.0.1-SNAPSHOT.jar` (`BUILD SUCCESS`).
-3. **Live restart-persistence check (file-backed H2):**
-   - Created `Clay Studio` (`POST /api/profiles` -> `201`) and `Glazed tea mug` (`POST /api/listings` -> `201`).
-   - Terminated the server and restarted against the same H2 file database.
-   - Confirmed `GET /api/profiles` (`200`), `GET /api/listings` (`200`), `GET /api/profiles/search?tag=CeRaMiCs` (`200`), `GET /api/listings/search?tag=DrInKwArE` (`200`), and `GET /api/listings/by-owner/1` (`200`) all returned the persisted DTO records.
-   - Confirmed duplicate email (`409`), unknown owner (`404`), blank search tag (`400`), and `PATCH` with explicit `null` (`200`, preserving unchanged fields).
+- **`./mvnw -o test`:** **7 tests run, 0 failures, 0 errors, 0 skipped** (`BUILD SUCCESS`)
+  - `SellerProfileApiIntegrationTest`: 3/3 passed (pagination, `ceramics` tag search with distinct counts, empty & out-of-range pages with `first=true`/`last=true`, `PATCH` explicit `null` -> `400`, `[]` clears categories, omitted preserved, `{}` no-op, trimmed body validation, `409` duplicate email, `404` missing profile, invalid path/query params, malformed JSON, `405`/`415` preserved)
+  - `ProductApiIntegrationTest`: 3/3 passed (all 3 paginated listing routes sorted by `id` ascending, `ceramics` tag search, unknown `ownerId` -> `404`, existing owner with 0 listings -> `200` empty page with `first=true`/`last=true`, out-of-range page -> `200` empty content with `first=true`/`last=true`, `PATCH` rules, validation & malformed type errors)
+  - `GlobalExceptionHandlerCatchAllTest`: 1/1 passed (simulated unexpected `RuntimeException` returns HTTP `500`, `message: "Internal server error"`, `errors: {}`, cause logged server-side without leaking details)

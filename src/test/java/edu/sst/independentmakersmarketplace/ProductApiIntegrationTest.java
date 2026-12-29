@@ -40,59 +40,84 @@ class ProductApiIntegrationTest {
     }
 
     @Test
-    void walkthroughCreateSearchAndFindByOwner() throws Exception {
+    void paginatesListingsSearchesCeramicsAndFindsByOwner() throws Exception {
         mockMvc.perform(get("/api/listings"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(0)));
+                .andExpect(jsonPath("$.content", hasSize(0)))
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true));
 
         Long sellerId = createProfile("Clay Studio", "clay@example.test", "Makes ceramic kitchenware", "[\"ceramics\"]");
-        Long emptySellerId = createProfile("Quiet Studio", "quiet@example.test", "Coming soon", "[\"prints\"]");
+        Long emptySellerId = createProfile("Quiet Studio", "quiet@example.test", "Opening soon with prints", "[\"prints\"]");
 
-        Long productId = createProduct(
-                "Glazed tea mug",
-                "Handmade blue stoneware mug",
-                "[\"drinkware\", \"Drinkware\"]",
-                sellerId
-        );
+        Long p1 = createProduct("Glazed tea mug", "Handmade blue stoneware mug", "[\"ceramics\", \"drinkware\"]", sellerId);
+        Long p2 = createProduct("Linen table runner", "Handwoven natural flax runner", "[\"textiles\"]", sellerId);
+        Long p3 = createProduct("Speckled vase", "Tall ceramic bud vase", "[\"ceramics\", \"decor\"]", sellerId);
 
-        mockMvc.perform(get("/api/listings"))
+        mockMvc.perform(get("/api/listings").param("page", "0").param("size", "2"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)))
-                .andExpect(jsonPath("$[0].id").value(productId))
-                .andExpect(jsonPath("$[0].name").value("Glazed tea mug"))
-                .andExpect(jsonPath("$[0].description").value("Handmade blue stoneware mug"))
-                .andExpect(jsonPath("$[0].tags", contains("drinkware")))
-                .andExpect(jsonPath("$[0].ownerId").value(sellerId));
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.content[0].id").value(p1))
+                .andExpect(jsonPath("$.content[1].id").value(p2))
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(false));
 
-        mockMvc.perform(get("/api/listings/{id}", productId))
+        mockMvc.perform(get("/api/listings/search").param("tag", "CeRaMiCs").param("page", "0").param("size", "10"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(productId))
-                .andExpect(jsonPath("$.ownerId").value(sellerId));
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.content[0].id").value(p1))
+                .andExpect(jsonPath("$.content[1].id").value(p3))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true));
 
-        mockMvc.perform(get("/api/listings/search").param("tag", "DRINKWARE"))
+        mockMvc.perform(get("/api/listings/by-owner/{ownerId}", sellerId).param("page", "1").param("size", "2"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)))
-                .andExpect(jsonPath("$[0].id").value(productId));
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.content[0].id").value(p3))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.first").value(false))
+                .andExpect(jsonPath("$.last").value(true));
 
-        mockMvc.perform(get("/api/listings/search").param("tag", "drink"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(0)));
-
-        mockMvc.perform(get("/api/listings/by-owner/{ownerId}", sellerId))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)))
-                .andExpect(jsonPath("$[0].id").value(productId));
-
+        // Existing owner with no listings returns 200 empty page with first=true, last=true
         mockMvc.perform(get("/api/listings/by-owner/{ownerId}", emptySellerId))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(0)));
+                .andExpect(jsonPath("$.content", hasSize(0)))
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true));
+
+        // Out-of-range page returns 200 empty content with first=true, last=true and accurate totals
+        mockMvc.perform(get("/api/listings/by-owner/{ownerId}", sellerId).param("page", "9").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(0)))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true));
     }
 
     @Test
-    void replaceAndPatchUpdateFieldsAndFollowNullPolicy() throws Exception {
-        Long firstOwnerId = createProfile("Clay Studio", "clay@example.test", "Ceramics", "[\"ceramics\"]");
-        Long secondOwnerId = createProfile("Kiln House", "kiln@example.test", "Stoneware", "[\"stoneware\"]");
+    void patchRejectsExplicitNullAllowsEmptyTagsAndPreservesOmittedFields() throws Exception {
+        Long firstOwnerId = createProfile("Clay Studio", "clay@example.test", "Ceramics studio", "[\"ceramics\"]");
+        Long secondOwnerId = createProfile("Kiln House", "kiln@example.test", "Stoneware studio", "[\"stoneware\"]");
         Long productId = createProduct("Glazed tea mug", "Handmade blue stoneware mug", "[\"drinkware\"]", firstOwnerId);
+
+        mockMvc.perform(patch("/api/listings/{id}", productId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Glazed tea mug"))
+                .andExpect(jsonPath("$.tags", contains("drinkware")));
 
         mockMvc.perform(put("/api/listings/{id}", productId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -106,8 +131,6 @@ class ProductApiIntegrationTest {
                                 """.formatted(secondOwnerId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(productId))
-                .andExpect(jsonPath("$.name").value("Speckled tea mug"))
-                .andExpect(jsonPath("$.description").value("Speckled matte stoneware mug"))
                 .andExpect(jsonPath("$.tags", contains("drinkware", "gift")))
                 .andExpect(jsonPath("$.ownerId").value(secondOwnerId));
 
@@ -115,70 +138,112 @@ class ProductApiIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "description": "Updated description only",
                                   "name": null,
-                                  "tags": null,
                                   "ownerId": null
                                 }
                                 """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.errors.name").exists())
+                .andExpect(jsonPath("$.errors.ownerId").exists());
+
+        mockMvc.perform(patch("/api/listings/{id}", productId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "tags": []
+                                }
+                                """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.id").value(productId))
                 .andExpect(jsonPath("$.name").value("Speckled tea mug"))
-                .andExpect(jsonPath("$.description").value("Updated description only"))
-                .andExpect(jsonPath("$.tags", contains("drinkware", "gift")))
+                .andExpect(jsonPath("$.tags", hasSize(0)))
                 .andExpect(jsonPath("$.ownerId").value(secondOwnerId));
     }
 
     @Test
-    void returnsExpectedErrorStatusesForMissingOwnerAndInvalidInput() throws Exception {
-        Long ownerId = createProfile("Clay Studio", "clay@example.test", "Ceramics", "[\"ceramics\"]");
+    void validatesProductErrorsMissingResourcesAndInvalidParameters() throws Exception {
+        Long ownerId = createProfile("Clay Studio", "clay@example.test", "Ceramics studio", "[\"ceramics\"]");
 
         mockMvc.perform(post("/api/listings")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "name": "Orphan mug",
-                                  "description": "No owner",
-                                  "tags": ["drinkware"],
+                                  "description": "No owner exists",
+                                  "tags": ["ceramics"],
                                   "ownerId": 9999
                                 }
                                 """))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.errors").isEmpty());
 
         mockMvc.perform(post("/api/listings")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
-                                  "name": "   ",
-                                  "description": "Blank name",
-                                  "tags": ["drinkware"],
-                                  "ownerId": %d
+                                  "name": " x ",
+                                  "description": "1234",
+                                  "tags": ["ok", ""],
+                                  "ownerId": 0
                                 }
-                                """.formatted(ownerId)))
-                .andExpect(status().isBadRequest());
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.errors.name").exists())
+                .andExpect(jsonPath("$.errors.description").exists())
+                .andExpect(jsonPath("$.errors['tags[1]']").exists())
+                .andExpect(jsonPath("$.errors.ownerId").exists());
 
         mockMvc.perform(post("/api/listings")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
                                   "name": "Missing ownerId",
-                                  "description": "No ownerId",
-                                  "tags": ["drinkware"]
+                                  "description": "Valid description",
+                                  "tags": ["ceramics"]
                                 }
                                 """))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.ownerId").exists());
 
         mockMvc.perform(get("/api/listings/9999"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.path").value("/api/listings/9999"));
 
         mockMvc.perform(get("/api/listings/by-owner/9999"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.path").value("/api/listings/by-owner/9999"));
 
         mockMvc.perform(get("/api/listings/by-owner/0"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.ownerId").exists());
+
+        mockMvc.perform(get("/api/listings/by-owner/notanumber"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.ownerId").exists());
+
+        mockMvc.perform(get("/api/listings").param("page", "0").param("size", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.size").exists());
 
         mockMvc.perform(get("/api/listings/search"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.tag").exists());
+
+        // Malformed PATCH value type
+        Long productId = createProduct("Valid mug", "Valid stoneware mug", "[\"ceramics\"]", ownerId);
+        mockMvc.perform(patch("/api/listings/{id}", productId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "ownerId": "invalid"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
     }
 
     private Long createProfile(String shopName, String email, String description, String categoriesJson) throws Exception {

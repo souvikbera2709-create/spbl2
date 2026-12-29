@@ -1,12 +1,17 @@
 package edu.sst.independentmakersmarketplace.service;
 
 import edu.sst.independentmakersmarketplace.dto.SellerProfileCreateRequest;
+import edu.sst.independentmakersmarketplace.dto.SellerProfilePageResponse;
 import edu.sst.independentmakersmarketplace.dto.SellerProfilePatchRequest;
 import edu.sst.independentmakersmarketplace.dto.SellerProfileReplaceRequest;
 import edu.sst.independentmakersmarketplace.dto.SellerProfileResponse;
 import edu.sst.independentmakersmarketplace.entity.SellerProfile;
+import edu.sst.independentmakersmarketplace.exception.DuplicateSellerProfileEmailException;
+import edu.sst.independentmakersmarketplace.exception.SellerProfileNotFoundException;
 import edu.sst.independentmakersmarketplace.repository.SellerProfileRepository;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,11 +31,13 @@ public class SellerProfileService {
     @Transactional
     public SellerProfileResponse create(SellerProfileCreateRequest request) {
         SellerProfileCreateRequest body = ServiceValidation.requireBody(request, "Request body is required");
-        String shopName = ServiceValidation.requireText(body.shopName(), "shopName", ServiceValidation.MAX_NAME_LENGTH);
+        String shopName = ServiceValidation.requireText(
+                body.shopName(), "shopName", ServiceValidation.MIN_NAME_LENGTH, ServiceValidation.MAX_NAME_LENGTH);
         String email = ServiceValidation.requireEmail(body.email());
-        String description = ServiceValidation.normalizeOptionalText(
-                body.description(), "description", ServiceValidation.MAX_DESCRIPTION_LENGTH);
-        Set<String> categories = ServiceValidation.normalizeTags(body.categories(), "categories");
+        String description = ServiceValidation.requireText(
+                body.description(), "description",
+                ServiceValidation.MIN_DESCRIPTION_LENGTH, ServiceValidation.MAX_DESCRIPTION_LENGTH);
+        Set<String> categories = ServiceValidation.requireAndNormalizeTags(body.categories(), "categories");
 
         ensureEmailAvailable(email, null);
 
@@ -38,10 +45,9 @@ public class SellerProfileService {
         return toResponse(saveWithConflictHandling(profile));
     }
 
-    public List<SellerProfileResponse> findAll() {
-        return sellerProfileRepository.findAll().stream()
-                .map(this::toResponse)
-                .toList();
+    public SellerProfilePageResponse findAll(int page, int size) {
+        Pageable pageable = ServiceValidation.createPageable(page, size);
+        return toPageResponse(sellerProfileRepository.findAll(pageable));
     }
 
     public SellerProfileResponse findById(Long id) {
@@ -53,11 +59,13 @@ public class SellerProfileService {
         SellerProfile existing = getRequiredProfile(id);
         SellerProfileReplaceRequest body = ServiceValidation.requireBody(request, "Request body is required");
 
-        String shopName = ServiceValidation.requireText(body.shopName(), "shopName", ServiceValidation.MAX_NAME_LENGTH);
+        String shopName = ServiceValidation.requireText(
+                body.shopName(), "shopName", ServiceValidation.MIN_NAME_LENGTH, ServiceValidation.MAX_NAME_LENGTH);
         String email = ServiceValidation.requireEmail(body.email());
-        String description = ServiceValidation.normalizeOptionalText(
-                body.description(), "description", ServiceValidation.MAX_DESCRIPTION_LENGTH);
-        Set<String> categories = ServiceValidation.normalizeTags(body.categories(), "categories");
+        String description = ServiceValidation.requireText(
+                body.description(), "description",
+                ServiceValidation.MIN_DESCRIPTION_LENGTH, ServiceValidation.MAX_DESCRIPTION_LENGTH);
+        Set<String> categories = ServiceValidation.requireAndNormalizeTags(body.categories(), "categories");
 
         ensureEmailAvailable(email, existing.getId());
 
@@ -74,44 +82,51 @@ public class SellerProfileService {
         SellerProfile existing = getRequiredProfile(id);
         SellerProfilePatchRequest body = ServiceValidation.requireBody(request, "Request body is required");
 
-        // Omitted fields and explicit null values both leave the stored field unchanged.
-        if (body.shopName() != null) {
+        boolean changed = false;
+        if (body.hasShopName()) {
             existing.setShopName(ServiceValidation.requireText(
-                    body.shopName(), "shopName", ServiceValidation.MAX_NAME_LENGTH));
+                    body.getShopName(), "shopName",
+                    ServiceValidation.MIN_NAME_LENGTH, ServiceValidation.MAX_NAME_LENGTH));
+            changed = true;
         }
-        if (body.email() != null) {
-            String email = ServiceValidation.requireEmail(body.email());
+        if (body.hasEmail()) {
+            String email = ServiceValidation.requireEmail(body.getEmail());
             ensureEmailAvailable(email, existing.getId());
             existing.setEmail(email);
+            changed = true;
         }
-        if (body.description() != null) {
-            existing.setDescription(ServiceValidation.normalizeOptionalText(
-                    body.description(), "description", ServiceValidation.MAX_DESCRIPTION_LENGTH));
+        if (body.hasDescription()) {
+            existing.setDescription(ServiceValidation.requireText(
+                    body.getDescription(), "description",
+                    ServiceValidation.MIN_DESCRIPTION_LENGTH, ServiceValidation.MAX_DESCRIPTION_LENGTH));
+            changed = true;
         }
-        if (body.categories() != null) {
-            existing.setCategories(ServiceValidation.normalizeTags(body.categories(), "categories"));
+        if (body.hasCategories()) {
+            existing.setCategories(ServiceValidation.requireAndNormalizeTags(body.getCategories(), "categories"));
+            changed = true;
         }
 
-        return toResponse(saveWithConflictHandling(existing));
+        return changed ? toResponse(saveWithConflictHandling(existing)) : toResponse(existing);
     }
 
-    public List<SellerProfileResponse> searchByTag(String tag) {
+    public SellerProfilePageResponse searchByTag(String tag, int page, int size) {
         String normalizedTag = ServiceValidation.requireTagQuery(tag);
-        return sellerProfileRepository.findDistinctByTag(normalizedTag).stream()
-                .map(this::toResponse)
-                .toList();
+        Pageable pageable = ServiceValidation.createPageable(page, size);
+        return toPageResponse(sellerProfileRepository.findDistinctByTag(normalizedTag, pageable));
     }
 
     private SellerProfile getRequiredProfile(Long id) {
         Long validId = ServiceValidation.requirePositiveId(id, "id");
         return sellerProfileRepository.findById(validId)
-                .orElseThrow(() -> ServiceValidation.notFound("Seller profile not found with id: " + validId));
+                .orElseThrow(() -> new SellerProfileNotFoundException(
+                        "Seller profile not found with id: " + validId));
     }
 
     private void ensureEmailAvailable(String email, Long currentProfileId) {
         sellerProfileRepository.findByEmailIgnoreCase(email).ifPresent(found -> {
             if (currentProfileId == null || !found.getId().equals(currentProfileId)) {
-                throw ServiceValidation.conflict("Contact email is already in use: " + email);
+                throw new DuplicateSellerProfileEmailException(
+                        "Contact email is already in use: " + email);
             }
         });
     }
@@ -120,8 +135,25 @@ public class SellerProfileService {
         try {
             return sellerProfileRepository.saveAndFlush(profile);
         } catch (DataIntegrityViolationException ex) {
-            throw ServiceValidation.conflict("Contact email is already in use: " + profile.getEmail());
+            throw new DuplicateSellerProfileEmailException(
+                    "Contact email is already in use: " + profile.getEmail());
         }
+    }
+
+    private SellerProfilePageResponse toPageResponse(Page<SellerProfile> result) {
+        List<SellerProfileResponse> content = result.getContent().stream()
+                .map(this::toResponse)
+                .toList();
+        boolean empty = result.isEmpty();
+        return new SellerProfilePageResponse(
+                content,
+                result.getNumber(),
+                result.getSize(),
+                result.getTotalElements(),
+                result.getTotalPages(),
+                empty || result.isFirst(),
+                empty || result.isLast()
+        );
     }
 
     private SellerProfileResponse toResponse(SellerProfile profile) {

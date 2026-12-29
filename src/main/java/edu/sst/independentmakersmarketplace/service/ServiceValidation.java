@@ -1,7 +1,9 @@
 package edu.sst.independentmakersmarketplace.service;
 
-import org.springframework.http.HttpStatus;
-import org.springframework.web.server.ResponseStatusException;
+import edu.sst.independentmakersmarketplace.exception.InvalidRequestException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 
 import java.util.Collection;
 import java.util.HashSet;
@@ -11,15 +13,21 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Shared input validation and normalization helpers used by Lab 02 services.
- * Can be replaced or complemented by Bean Validation and a global exception handler in later labs.
+ * Shared service-layer validation and normalization helpers.
+ * Mirrors Lab 03 DTO/parameter validation rules for defense-in-depth when services are called directly.
  */
 final class ServiceValidation {
 
-    static final int MAX_NAME_LENGTH = 150;
+    static final int MIN_NAME_LENGTH = 2;
+    static final int MAX_NAME_LENGTH = 100;
     static final int MAX_EMAIL_LENGTH = 254;
-    static final int MAX_DESCRIPTION_LENGTH = 2000;
-    static final int MAX_TAG_LENGTH = 100;
+    static final int MIN_DESCRIPTION_LENGTH = 5;
+    static final int MAX_DESCRIPTION_LENGTH = 1000;
+    static final int MAX_TAG_COUNT = 10;
+    static final int MIN_TAG_LENGTH = 1;
+    static final int MAX_TAG_LENGTH = 40;
+    static final int MIN_PAGE_SIZE = 1;
+    static final int MAX_PAGE_SIZE = 100;
 
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
 
@@ -28,60 +36,66 @@ final class ServiceValidation {
 
     static <T> T requireBody(T body, String message) {
         if (body == null) {
-            throw badRequest(message);
+            throw new InvalidRequestException(message);
         }
         return body;
     }
 
     static Long requirePositiveId(Long id, String fieldName) {
         if (id == null || id <= 0) {
-            throw badRequest(fieldName + " must be a positive number");
+            throw new InvalidRequestException(fieldName + " must be a positive integer");
         }
         return id;
     }
 
-    static String requireText(String value, String fieldName, int maxLength) {
-        if (value == null || value.trim().isEmpty()) {
-            throw badRequest(fieldName + " must not be blank");
-        }
-        String trimmed = value.trim();
-        if (trimmed.length() > maxLength) {
-            throw badRequest(fieldName + " must not exceed " + maxLength + " characters");
-        }
-        return trimmed;
-    }
-
-    static String normalizeOptionalText(String value, String fieldName, int maxLength) {
+    static String requireText(String value, String fieldName, int minLength, int maxLength) {
         if (value == null) {
-            return "";
+            throw new InvalidRequestException(fieldName + " must not be null");
         }
         String trimmed = value.trim();
-        if (trimmed.length() > maxLength) {
-            throw badRequest(fieldName + " must not exceed " + maxLength + " characters");
+        if (trimmed.isEmpty()) {
+            throw new InvalidRequestException(fieldName + " must not be blank");
+        }
+        if (trimmed.length() < minLength || trimmed.length() > maxLength) {
+            throw new InvalidRequestException(
+                    fieldName + " must be between " + minLength + " and " + maxLength + " characters after trimming");
         }
         return trimmed;
     }
 
     static String requireEmail(String value) {
-        String trimmed = requireText(value, "email", MAX_EMAIL_LENGTH);
+        if (value == null) {
+            throw new InvalidRequestException("email must not be null");
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            throw new InvalidRequestException("email must not be blank");
+        }
+        if (trimmed.length() > MAX_EMAIL_LENGTH) {
+            throw new InvalidRequestException("email must be at most " + MAX_EMAIL_LENGTH + " characters");
+        }
         if (!EMAIL_PATTERN.matcher(trimmed).matches()) {
-            throw badRequest("email must be a valid email address");
+            throw new InvalidRequestException("email must be a valid email address");
         }
         return trimmed.toLowerCase(Locale.ROOT);
     }
 
     static String requireTagQuery(String tag) {
-        return requireText(tag, "tag", MAX_TAG_LENGTH);
+        return requireText(tag, "tag", MIN_TAG_LENGTH, MAX_TAG_LENGTH);
     }
 
-    static Set<String> normalizeTags(Collection<String> values, String fieldName) {
-        Set<String> normalized = new LinkedHashSet<>();
+    static Set<String> requireAndNormalizeTags(Collection<String> values, String fieldName) {
         if (values == null) {
-            return normalized;
+            throw new InvalidRequestException(fieldName + " is required");
         }
+        if (values.size() > MAX_TAG_COUNT) {
+            throw new InvalidRequestException(
+                    fieldName + " must contain between 0 and " + MAX_TAG_COUNT + " entries");
+        }
+        Set<String> normalized = new LinkedHashSet<>();
         Set<String> seenLower = new HashSet<>();
         for (String value : values) {
-            String trimmed = requireText(value, fieldName + " entry", MAX_TAG_LENGTH);
+            String trimmed = requireText(value, fieldName + " entry", MIN_TAG_LENGTH, MAX_TAG_LENGTH);
             if (seenLower.add(trimmed.toLowerCase(Locale.ROOT))) {
                 normalized.add(trimmed);
             }
@@ -89,15 +103,14 @@ final class ServiceValidation {
         return normalized;
     }
 
-    static ResponseStatusException badRequest(String message) {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
-    }
-
-    static ResponseStatusException notFound(String message) {
-        return new ResponseStatusException(HttpStatus.NOT_FOUND, message);
-    }
-
-    static ResponseStatusException conflict(String message) {
-        return new ResponseStatusException(HttpStatus.CONFLICT, message);
+    static Pageable createPageable(int page, int size) {
+        if (page < 0) {
+            throw new InvalidRequestException("page must be greater than or equal to 0");
+        }
+        if (size < MIN_PAGE_SIZE || size > MAX_PAGE_SIZE) {
+            throw new InvalidRequestException(
+                    "size must be between " + MIN_PAGE_SIZE + " and " + MAX_PAGE_SIZE);
+        }
+        return PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "id"));
     }
 }

@@ -1,13 +1,18 @@
 package edu.sst.independentmakersmarketplace.service;
 
 import edu.sst.independentmakersmarketplace.dto.ProductCreateRequest;
+import edu.sst.independentmakersmarketplace.dto.ProductPageResponse;
 import edu.sst.independentmakersmarketplace.dto.ProductPatchRequest;
 import edu.sst.independentmakersmarketplace.dto.ProductReplaceRequest;
 import edu.sst.independentmakersmarketplace.dto.ProductResponse;
 import edu.sst.independentmakersmarketplace.entity.Product;
 import edu.sst.independentmakersmarketplace.entity.SellerProfile;
+import edu.sst.independentmakersmarketplace.exception.ProductNotFoundException;
+import edu.sst.independentmakersmarketplace.exception.SellerProfileNotFoundException;
 import edu.sst.independentmakersmarketplace.repository.ProductRepository;
 import edu.sst.independentmakersmarketplace.repository.SellerProfileRepository;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,20 +35,21 @@ public class ProductService {
     @Transactional
     public ProductResponse create(ProductCreateRequest request) {
         ProductCreateRequest body = ServiceValidation.requireBody(request, "Request body is required");
-        String name = ServiceValidation.requireText(body.name(), "name", ServiceValidation.MAX_NAME_LENGTH);
-        String description = ServiceValidation.normalizeOptionalText(
-                body.description(), "description", ServiceValidation.MAX_DESCRIPTION_LENGTH);
-        Set<String> tags = ServiceValidation.normalizeTags(body.tags(), "tags");
+        String name = ServiceValidation.requireText(
+                body.name(), "name", ServiceValidation.MIN_NAME_LENGTH, ServiceValidation.MAX_NAME_LENGTH);
+        String description = ServiceValidation.requireText(
+                body.description(), "description",
+                ServiceValidation.MIN_DESCRIPTION_LENGTH, ServiceValidation.MAX_DESCRIPTION_LENGTH);
+        Set<String> tags = ServiceValidation.requireAndNormalizeTags(body.tags(), "tags");
         SellerProfile owner = getRequiredOwner(body.ownerId());
 
         Product product = new Product(name, description, tags, owner);
         return toResponse(productRepository.saveAndFlush(product));
     }
 
-    public List<ProductResponse> findAll() {
-        return productRepository.findAll().stream()
-                .map(this::toResponse)
-                .toList();
+    public ProductPageResponse findAll(int page, int size) {
+        Pageable pageable = ServiceValidation.createPageable(page, size);
+        return toPageResponse(productRepository.findAll(pageable));
     }
 
     public ProductResponse findById(Long id) {
@@ -55,10 +61,12 @@ public class ProductService {
         Product existing = getRequiredProduct(id);
         ProductReplaceRequest body = ServiceValidation.requireBody(request, "Request body is required");
 
-        String name = ServiceValidation.requireText(body.name(), "name", ServiceValidation.MAX_NAME_LENGTH);
-        String description = ServiceValidation.normalizeOptionalText(
-                body.description(), "description", ServiceValidation.MAX_DESCRIPTION_LENGTH);
-        Set<String> tags = ServiceValidation.normalizeTags(body.tags(), "tags");
+        String name = ServiceValidation.requireText(
+                body.name(), "name", ServiceValidation.MIN_NAME_LENGTH, ServiceValidation.MAX_NAME_LENGTH);
+        String description = ServiceValidation.requireText(
+                body.description(), "description",
+                ServiceValidation.MIN_DESCRIPTION_LENGTH, ServiceValidation.MAX_DESCRIPTION_LENGTH);
+        Set<String> tags = ServiceValidation.requireAndNormalizeTags(body.tags(), "tags");
         SellerProfile owner = getRequiredOwner(body.ownerId());
 
         existing.setName(name);
@@ -74,52 +82,73 @@ public class ProductService {
         Product existing = getRequiredProduct(id);
         ProductPatchRequest body = ServiceValidation.requireBody(request, "Request body is required");
 
-        // Omitted fields and explicit null values both leave the stored field unchanged.
-        if (body.name() != null) {
+        boolean changed = false;
+        if (body.hasName()) {
             existing.setName(ServiceValidation.requireText(
-                    body.name(), "name", ServiceValidation.MAX_NAME_LENGTH));
+                    body.getName(), "name",
+                    ServiceValidation.MIN_NAME_LENGTH, ServiceValidation.MAX_NAME_LENGTH));
+            changed = true;
         }
-        if (body.description() != null) {
-            existing.setDescription(ServiceValidation.normalizeOptionalText(
-                    body.description(), "description", ServiceValidation.MAX_DESCRIPTION_LENGTH));
+        if (body.hasDescription()) {
+            existing.setDescription(ServiceValidation.requireText(
+                    body.getDescription(), "description",
+                    ServiceValidation.MIN_DESCRIPTION_LENGTH, ServiceValidation.MAX_DESCRIPTION_LENGTH));
+            changed = true;
         }
-        if (body.tags() != null) {
-            existing.setTags(ServiceValidation.normalizeTags(body.tags(), "tags"));
+        if (body.hasTags()) {
+            existing.setTags(ServiceValidation.requireAndNormalizeTags(body.getTags(), "tags"));
+            changed = true;
         }
-        if (body.ownerId() != null) {
-            existing.setOwner(getRequiredOwner(body.ownerId()));
+        if (body.hasOwnerId()) {
+            existing.setOwner(getRequiredOwner(body.getOwnerId()));
+            changed = true;
         }
 
-        return toResponse(productRepository.saveAndFlush(existing));
+        return changed ? toResponse(productRepository.saveAndFlush(existing)) : toResponse(existing);
     }
 
-    public List<ProductResponse> searchByTag(String tag) {
+    public ProductPageResponse searchByTag(String tag, int page, int size) {
         String normalizedTag = ServiceValidation.requireTagQuery(tag);
-        return productRepository.findDistinctByTag(normalizedTag).stream()
-                .map(this::toResponse)
-                .toList();
+        Pageable pageable = ServiceValidation.createPageable(page, size);
+        return toPageResponse(productRepository.findDistinctByTag(normalizedTag, pageable));
     }
 
-    public List<ProductResponse> findByOwnerId(Long ownerId) {
+    public ProductPageResponse findByOwnerId(Long ownerId, int page, int size) {
         Long validOwnerId = ServiceValidation.requirePositiveId(ownerId, "ownerId");
+        Pageable pageable = ServiceValidation.createPageable(page, size);
         if (!sellerProfileRepository.existsById(validOwnerId)) {
-            throw ServiceValidation.notFound("Seller profile not found with id: " + validOwnerId);
+            throw new SellerProfileNotFoundException("Seller profile not found with id: " + validOwnerId);
         }
-        return productRepository.findByOwner_Id(validOwnerId).stream()
-                .map(this::toResponse)
-                .toList();
+        return toPageResponse(productRepository.findByOwner_Id(validOwnerId, pageable));
     }
 
     private Product getRequiredProduct(Long id) {
         Long validId = ServiceValidation.requirePositiveId(id, "id");
         return productRepository.findById(validId)
-                .orElseThrow(() -> ServiceValidation.notFound("Product listing not found with id: " + validId));
+                .orElseThrow(() -> new ProductNotFoundException("Product listing not found with id: " + validId));
     }
 
     private SellerProfile getRequiredOwner(Long ownerId) {
         Long validOwnerId = ServiceValidation.requirePositiveId(ownerId, "ownerId");
         return sellerProfileRepository.findById(validOwnerId)
-                .orElseThrow(() -> ServiceValidation.notFound("Seller profile not found with id: " + validOwnerId));
+                .orElseThrow(() -> new SellerProfileNotFoundException(
+                        "Seller profile not found with id: " + validOwnerId));
+    }
+
+    private ProductPageResponse toPageResponse(Page<Product> result) {
+        List<ProductResponse> content = result.getContent().stream()
+                .map(this::toResponse)
+                .toList();
+        boolean empty = result.isEmpty();
+        return new ProductPageResponse(
+                content,
+                result.getNumber(),
+                result.getSize(),
+                result.getTotalElements(),
+                result.getTotalPages(),
+                empty || result.isFirst(),
+                empty || result.isLast()
+        );
     }
 
     private ProductResponse toResponse(Product product) {
